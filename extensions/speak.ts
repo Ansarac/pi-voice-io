@@ -35,8 +35,15 @@ import { fetchSpeech, fetchVoices, type Line, MAX_CHARS, NO_TTS_URL, ttsConfig, 
 
 const tts = ttsConfig();
 
-function voices(): Promise<Voices> {
-	if (!tts.url && TOKEN) return relayGet("/voices").then((text) => JSON.parse(text) as Voices);
+/** The voices of the server that will speak: the relay's where it plays the lines. */
+async function voices(): Promise<Voices> {
+	if (TOKEN) {
+		try {
+			return JSON.parse(await relayGet("/voices")) as Voices;
+		} catch (error) {
+			if (REMOTE || !tts.url) throw error;
+		}
+	}
 	return fetchVoices(tts);
 }
 
