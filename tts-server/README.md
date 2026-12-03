@@ -4,12 +4,13 @@ Self-hosted text to speech for `speak`, on an NVIDIA GPU:
 [Qwen3-TTS-12Hz-1.7B-CustomVoice](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice)
 through [faster-qwen3-tts](https://github.com/andimarafioti/faster-qwen3-tts) (CUDA graphs,
 streaming), behind an OpenAI-compatible `POST /v1/audio/speech`, in Docker. Nine voices,
-Chinese, English, Japanese, Korean and more; the first audio arrives in about 0.2 s.
+Chinese, English, Japanese, Korean and more.
 
 It is built for GPUs shared with other work, such as training jobs:
 
 - nothing is on a GPU until the first request. The model then loads onto the least
-  busy GPU with `TTS_MIN_FREE_VRAM_GB` free, or the request gets HTTP 503;
+  busy GPU with `TTS_MIN_FREE_VRAM_GB` free (decoding speed follows the GPU's other
+  load more than its free memory), or the request gets HTTP 503;
 - one generation runs at a time, so the peak is one model (~5.4 GB in `nvidia-smi`);
 - `TTS_IDLE_UNLOAD_SEC` after the last request the model unloads (`POST /unload` unloads at once).
 
@@ -19,18 +20,6 @@ brings the GPU back to 0. The server itself reads the GPUs through NVML, which c
 CUDA context.
 
 The configuration is the `environment:` block of `docker-compose.yml`, commented there.
-
-## Measured (A100 40 GB)
-
-| | GPUs idle | GPUs busy with other jobs |
-|---|---|---|
-| cold request (load, graph capture, warm-up generation) | ~11 s | ~14 s |
-| warm, first audio | 0.17–0.23 s | 0.4–0.8 s |
-| speed | 2.5× real time | 1.3–1.4× real time |
-| GPU memory loaded / unloaded | ~5.4 GB / 0 | |
-
-The official `qwen-tts` code ran at 0.66× real time without streaming. Speed follows the
-GPU's other load: on a GPU at 95% it fell to 0.8×, hence the choice by load.
 
 ## API
 

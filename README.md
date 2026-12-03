@@ -126,14 +126,18 @@ A pi session started over SSH runs on the remote machine, and that machine's mic
 speakers are not the ones you use. The relay runs on the computer you sit at. With
 `PI_VOICE_TOKEN` set on both sides, the remote pi records and plays through the relay:
 
-```
-your computer                                  remote machine
-┌─────────────────────────────┐   LAN, token   ┌──────────────────────┐
-│ relay :8766  ffmpeg, ffplay │ ◀──────────── │ pi + pi-voice-io     │
-│        │                    │                │  (in an SSH session) │
-│        ▼ PI_TTS_URL         │                └──────────────────────┘
-│ TTS server                  │
-└─────────────────────────────┘
+```mermaid
+flowchart LR
+    subgraph remote["remote machine, over SSH"]
+        pi["pi + pi-voice-io"]
+    end
+    subgraph desk["your computer"]
+        relay["relay :8766<br/>ffmpeg: microphone<br/>ffplay: speakers"]
+    end
+    pi -- "POST /speak, POST /record<br/>Bearer PI_VOICE_TOKEN" --> relay
+    relay -. "microphone PCM" .-> pi
+    relay -- "POST /audio/speech" --> tts["TTS server<br/>PI_TTS_URL"]
+    pi -- "transcription" --> stt["STT backend<br/>PI_STT_MODEL or PI_STT_URL"]
 ```
 
 - The remote pi finds the relay at the SSH client's address, which is the first field of
@@ -186,7 +190,7 @@ the LAN in the clear. Use it on networks you trust, or put a TLS proxy in front 
 
 [`tts-server/`](tts-server/) runs Qwen3-TTS (1.7B, nine voices, many languages) behind an
 OpenAI-compatible, streaming `/v1/audio/speech`. It runs in Docker on an NVIDIA GPU with ~6 GB
-free, and the first audio arrives in about 0.2 s. It loads the model on the first request and
+free, streams as it generates, and loads the model on the first request and
 unloads it when idle, so it can share a GPU with other work. See its README.
 
 ## Develop
