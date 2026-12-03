@@ -1,0 +1,3 @@
+node_modules/
+tts-server/certs/*
+!tts-server/certs/.gitkeep

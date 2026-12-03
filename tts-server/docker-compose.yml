@@ -1,0 +1,58 @@
+# Qwen3-TTS server: OpenAI-compatible /v1/audio/speech on the LAN.
+#
+# The model loads on the first request, in a child process that ends after
+# TTS_IDLE_UNLOAD_SEC: then the GPUs hold nothing of it. Weights come read-only from the
+# host Hugging Face cache; the container never downloads (HF_HUB_OFFLINE=1).
+
+services:
+  tts:
+    build:
+      context: .
+      # RUN steps can reach a proxy on the host (127.0.0.1); harmless without one.
+      network: host
+      args:
+        - http_proxy=${http_proxy:-}
+        - https_proxy=${https_proxy:-}
+        - no_proxy=${no_proxy:-}
+    image: tts-server:latest
+    container_name: tts-server
+    # Docker is the supervisor: it starts the container at boot (with docker.service
+    # enabled) and after a crash; one stopped by hand stays stopped.
+    restart: unless-stopped
+    # json-file logs have no size limit by default.
+    logging:
+      driver: json-file
+      options:
+        max-size: 30m
+        max-file: "3"
+    ports:
+      - "8765:8765"
+    environment:
+      HF_HUB_OFFLINE: "1"
+      TTS_MODEL_ID: Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice
+      # Serena, Vivian, Uncle_Fu, Dylan, Eric, Ryan, Aiden, Ono_Anna, Sohee; a request's "voice" wins.
+      TTS_DEFAULT_VOICE: Serena
+      # auto = the least busy GPU with enough free memory, or cuda:0 / cuda:1 ...
+      TTS_DEVICE: auto
+      # Refuse to load when no GPU has this much free (loaded: ~5.4 GB in nvidia-smi).
+      TTS_MIN_FREE_VRAM_GB: "6"
+      # Keep the model loaded this long after the last request (0 = forever). A cold load
+      # costs ~10 s (weights, CUDA graph capture, first-run init).
+      TTS_IDLE_UNLOAD_SEC: "600"
+      # Codec steps per streamed chunk (12.5 steps = 1 s); smaller = earlier first audio.
+      TTS_CHUNK_STEPS: "4"
+    volumes:
+      - ${HOME}/.cache/huggingface:/hf:ro
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8765/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s

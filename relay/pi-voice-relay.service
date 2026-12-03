@@ -1,0 +1,21 @@
+# systemd user unit for the voice relay on Linux. Install:
+#   cp relay/pi-voice-relay.service ~/.config/systemd/user/
+#   edit ExecStart if node or the package lives elsewhere, then write the environment file:
+#     PI_VOICE_TOKEN=...   (e.g. from: openssl rand -base64 24)
+#     PI_TTS_URL=http://localhost:8765/v1
+#   to ~/.config/pi-voice-relay.env (chmod 600), and run
+#   systemctl --user daemon-reload && systemctl --user enable --now pi-voice-relay
+[Unit]
+Description=pi voice relay: speech and microphone for pi sessions on other machines
+After=network-online.target
+
+[Service]
+EnvironmentFile=%h/.config/pi-voice-relay.env
+ExecStart=/usr/bin/env node %h/.pi/agent/git/github.com/Ansarac/pi-voice-io/relay/relay.ts
+Restart=on-failure
+RestartSec=5
+# 2: configuration error or port taken; a restart would not help.
+RestartPreventExitStatus=2
+
+[Install]
+WantedBy=default.target

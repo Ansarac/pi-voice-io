@@ -1,0 +1,126 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { type Registry, sttConfig, transcribe } from "../src/stt.ts";
+import { fakeServer } from "./helpers.ts";
+
+const audio = Buffer.alloc(64);
+const signal = () => new AbortController().signal;
+const noRegistry: Registry = {
+	find: () => undefined,
+	getApiKeyAndHeaders: async () => ({ ok: false, error: "unused" }),
+};
+
+test("sttConfig: PI_STT_URL selects the OpenAI backend, whisper-1 by default", () => {
+	assert.equal(sttConfig({ PI_STT_URL: "http://h:8000" }).model, "whisper-1");
+	assert.equal(sttConfig({ PI_STT_URL: "http://h:8000" }).url, "http://h:8000/v1");
+	assert.equal(sttConfig({}).model, undefined);
+	assert.equal(sttConfig({ PI_STT_MODEL: "google/gemini-x" }).url, undefined);
+});
+
+test("OpenAI backend posts multipart audio and returns the text", async () => {
+	const server = await fakeServer((_req, res) => {
+		res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ text: " hello world " }));
+	});
+	try {
+		const config = sttConfig({ PI_STT_URL: server.url, PI_STT_API_KEY: "k", PI_STT_LANGUAGE: "en" });
+		const result = await transcribe(config, audio, signal(), noRegistry);
+		assert.deepEqual(result, { text: "hello world", model: "whisper-1" });
+		const [req] = server.received;
+		assert.equal(req.url, "/v1/audio/transcriptions");
+		assert.equal(req.headers.authorization, "Bearer k");
+		const body = req.body.toString("latin1");
+		assert.match(body, /name="model"\r\n\r\nwhisper-1/);
+		assert.match(body, /name="language"\r\n\r\nen/);
+		assert.match(body, /name="file"; filename="speech.wav"/);
+	} finally {
+		await server.close();
+	}
+});
+
+function geminiRegistry(baseUrl: string, auth: { apiKey?: string; headers?: Record<string, string> }): Registry {
+	return {
+		find: (provider, id) =>
+			provider === "gw" ? ({ id, provider, api: "google-generative-ai", baseUrl } as never) : undefined,
+		getApiKeyAndHeaders: async () => ({ ok: true, ...auth }),
+	};
+}
+
+const answer = (text: string) => JSON.stringify({ candidates: [{ content: { parts: [{ text }] } }] });
+
+test("Gemini backend uses pi's base URL and Authorization header when the provider sets one", async () => {
+	const server = await fakeServer((_req, res) => {
+		res.writeHead(200, { "Content-Type": "application/json" }).end(
+			JSON.stringify({
+				candidates: [{ content: { parts: [{ text: "thinking", thought: true }, { text: "hello main.c" }] } }],
+			}),
+		);
+	});
+	try {
+		const registry = geminiRegistry(`${server.url}/gemini/v1beta`, {
+			apiKey: "k",
+			headers: { Authorization: "Bearer k" },
+		});
+		const config = sttConfig({ PI_STT_MODEL: "gw/models.gemini-x", PI_STT_THINKING: "low" });
+		const result = await transcribe(config, audio, signal(), registry);
+		assert.equal(result.text, "hello main.c");
+		const [req] = server.received;
+		assert.equal(req.url, "/gemini/v1beta/models/models.gemini-x:generateContent");
+		assert.equal(req.headers.authorization, "Bearer k");
+		assert.equal(req.headers["x-goog-api-key"], undefined);
+		const body = JSON.parse(req.body.toString());
+		assert.equal(body.generationConfig.thinkingConfig.thinkingLevel, "low");
+		assert.equal(body.contents[0].parts[1].inlineData.mimeType, "audio/wav");
+	} finally {
+		await server.close();
+	}
+});
+
+test("Gemini backend sends the key as x-goog-api-key without an Authorization header", async () => {
+	const server = await fakeServer((_req, res) => {
+		res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ candidates: [] }));
+	});
+	try {
+		const registry = geminiRegistry(server.url, { apiKey: "k" });
+		await transcribe(sttConfig({ PI_STT_MODEL: "gw/g" }), audio, signal(), registry);
+		assert.equal(server.received[0].headers["x-goog-api-key"], "k");
+	} finally {
+		await server.close();
+	}
+});
+
+test("the fallback runs once when the model fails, and both failures are reported", async () => {
+	const server = await fakeServer((req, res) => {
+		if (req.url?.includes("/bad")) res.writeHead(500).end(JSON.stringify({ error: { message: "overloaded" } }));
+		else res.writeHead(200).end(answer("ok"));
+	});
+	try {
+		const registry = geminiRegistry(server.url, { apiKey: "k" });
+		const result = await transcribe(
+			sttConfig({ PI_STT_MODEL: "gw/bad", PI_STT_FALLBACK_MODEL: "gw/good" }),
+			audio,
+			signal(),
+			registry,
+		);
+		assert.equal(result.text, "ok");
+		assert.equal(result.model, "gw/good");
+		assert.match(result.note ?? "", /bad failed: HTTP 500: overloaded/);
+		await assert.rejects(
+			transcribe(sttConfig({ PI_STT_MODEL: "gw/bad", PI_STT_FALLBACK_MODEL: "gw/bad2" }), audio, signal(), registry),
+			/bad failed: .*; bad2 failed/,
+		);
+	} finally {
+		await server.close();
+	}
+});
+
+test("a pi model that is not native Gemini is refused with a hint", async () => {
+	const registry: Registry = {
+		find: (provider, id) => ({ id, provider, api: "openai-completions" }) as never,
+		getApiKeyAndHeaders: async () => ({ ok: true }),
+	};
+	await assert.rejects(
+		transcribe(sttConfig({ PI_STT_MODEL: "x/gpt" }), audio, signal(), registry),
+		/needs a google-generative-ai model, or PI_STT_URL/,
+	);
+	await assert.rejects(transcribe(sttConfig({}), audio, signal(), registry), /No speech-to-text configured/);
+});

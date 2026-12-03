@@ -1,0 +1,29 @@
+[project]
+name = "tts-server"
+version = "0.2.0"
+description = "OpenAI-compatible streaming TTS server (Qwen3-TTS via faster-qwen3-tts)"
+requires-python = ">=3.11,<3.13"
+dependencies = [
+    # cu124 wheels run on the 12.2 driver (CUDA minor-version compatibility);
+    # transformers 5 needs torch >= 2.6.
+    "torch==2.6.0",
+    "torchaudio==2.6.0",
+    "faster-qwen3-tts==0.5.4",
+    # qwen-tts-hf 0.1.1.post1 breaks on newer transformers (MimiConfig / 'upsample' setter).
+    "transformers==5.15.1",
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.32",
+    "soundfile>=0.12",
+    "numpy>=1.26",
+    # pynvml: server.py reads GPU memory and load through NVML, without a CUDA context.
+    "nvidia-ml-py>=12",
+]
+
+[[tool.uv.index]]
+name = "pytorch-cu124"
+url = "https://download.pytorch.org/whl/cu124"
+explicit = true
+
+[tool.uv.sources]
+torch = [{ index = "pytorch-cu124" }]
+torchaudio = [{ index = "pytorch-cu124" }]
