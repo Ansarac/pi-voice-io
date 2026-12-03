@@ -1,0 +1,3 @@
+# The pull_request ruleset on main requires code-owner review, which does
+# nothing until this file names an owner for every path.
+* @Ansarac

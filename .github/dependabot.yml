@@ -1,0 +1,22 @@
+# Weekly, grouped: one PR per ecosystem, gated by the same CI as any other change.
+version: 2
+updates:
+  # Dev dependencies only (pi provides the runtime ones), for type checking and tests.
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      npm-dependencies:
+        patterns: ["*"]
+    # A release gets a few days to be yanked before it lands here.
+    cooldown:
+      default-days: 3
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      github-actions:
+        patterns: ["*"]
