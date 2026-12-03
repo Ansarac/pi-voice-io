@@ -1,6 +1,6 @@
 {
   "name": "pi-voice-io",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Voice for the pi coding agent: dictate prompts, hear replies, and use your own microphone and speakers from pi sessions over SSH.",
   "keywords": ["pi-package", "pi", "voice", "dictation", "speech-to-text", "text-to-speech", "stt", "tts", "ssh"],
   "license": "MIT",
