@@ -46,7 +46,9 @@ $relay = Join-Path $PSScriptRoot 'relay.ts'
 $log = Join-Path $env:LOCALAPPDATA 'pi-voice-relay.log'
 
 Stop-Relay
-$action = New-ScheduledTaskAction -Execute 'wscript.exe' -Argument "//nologo `"$launcher`" `"$node`" `"$relay`" `"$log`""
+# //E:JScript names the engine: wscript otherwise picks it by the .js file association, which
+# security tools or editors may change (an empty HKCU .js leaves wscript stuck on a hidden error).
+$action = New-ScheduledTaskAction -Execute 'wscript.exe' -Argument "//E:JScript //nologo `"$launcher`" `"$node`" `"$relay`" `"$log`""
 $trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
 $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
 Register-ScheduledTask -TaskName $name -Action $action -Trigger $trigger -Settings $settings -Force | Out-Null
