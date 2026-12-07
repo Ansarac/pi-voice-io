@@ -74,6 +74,7 @@ export PI_STT_URL=http://localhost:8000/v1 PI_STT_MODEL=Systran/faster-whisper-l
 | `PI_STT_THINKING` | Gemini: `thinkingLevel`, e.g. `low`. Thinking tokens are billed |
 | `PI_VOICE_MIC` | the microphone. Default: Windows the first DirectShow input, Linux `default`, macOS `0` |
 | `PI_DICTATE_SHORTCUT` | default `alt+m` |
+| `PI_DICTATE_AUDIO_PROVIDERS` | comma-separated pi providers allowed to receive raw audio on `enter` (still requires a native Gemini API). Unset: any native Gemini provider; empty, `none` or `off`: always transcribe |
 
 On Windows, list the device names with `ffmpeg -list_devices true -f dshow -i dummy`.
 

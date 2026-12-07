@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { attachClips, hearsAudio } from "../src/clips.ts";
+import { attachClips, audioProviders, hearsAudio } from "../src/clips.ts";
 
 test("attachClips adds each placeholder's clip to its user message", () => {
 	const contents = [
@@ -18,7 +18,24 @@ test("attachClips adds each placeholder's clip to its user message", () => {
 });
 
 test("hearsAudio: native Gemini APIs only", () => {
-	assert.ok(hearsAudio({ api: "google-generative-ai" }));
-	assert.ok(!hearsAudio({ api: "openai-completions" }));
+	assert.ok(hearsAudio({ api: "google-generative-ai", provider: "databricks" }));
+	assert.ok(hearsAudio({ api: "google-vertex", provider: "google-vertex" }));
+	assert.ok(!hearsAudio({ api: "openai-completions", provider: "databricks" }));
 	assert.ok(!hearsAudio(undefined));
+});
+
+test("audioProviders restricts direct audio to listed providers or disables it", () => {
+	assert.equal(audioProviders({}), undefined);
+
+	const onlyDb = audioProviders({ PI_DICTATE_AUDIO_PROVIDERS: "databricks, google " });
+	assert.ok(hearsAudio({ api: "google-generative-ai", provider: "databricks" }, onlyDb));
+	assert.ok(hearsAudio({ api: "google-generative-ai", provider: "google" }, onlyDb));
+	assert.ok(!hearsAudio({ api: "google-generative-ai", provider: "pool" }, onlyDb));
+	assert.ok(!hearsAudio({ api: "openai-completions", provider: "databricks" }, onlyDb));
+	assert.ok(!hearsAudio({ api: "google-generative-ai" }, onlyDb));
+
+	for (const val of ["", "  ", "none", "off", "OFF"]) {
+		const disabled = audioProviders({ PI_DICTATE_AUDIO_PROVIDERS: val });
+		assert.ok(!hearsAudio({ api: "google-generative-ai", provider: "databricks" }, disabled));
+	}
 });
