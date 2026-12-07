@@ -25,7 +25,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { isKeyRelease, type KeyId, matchesKey } from "@earendil-works/pi-tui";
 import { type Capture, RECORD_RATE, rmsLevel, type Sink, startCapture, wav } from "../src/audio.ts";
 import { RelayDown, REMOTE, recordRelay, TOKEN } from "../src/relay-client.ts";
-import { attachClips, hearsAudio, VOICE_TAG } from "../src/clips.ts";
+import { attachClips, audioProviders, hearsAudio, VOICE_TAG } from "../src/clips.ts";
 import { NO_STT, shortName, sttConfig, transcribe } from "../src/stt.ts";
 
 // ── Recording ───────────────────────────────────────────────────────────────
@@ -106,6 +106,8 @@ export default function dictate(pi: ExtensionAPI): void {
 	if (REMOTE && !TOKEN) return;
 
 	const stt = sttConfig();
+	const allowedAudio = audioProviders();
+	const canHear = (model: ExtensionContext["model"]) => hearsAudio(model, allowedAudio);
 	let state: State | undefined;
 	/** Placeholder id -> base64 wav, for this process only: the voice is never written to disk. */
 	const clips = new Map<string, string>();
@@ -141,7 +143,7 @@ export default function dictate(pi: ExtensionAPI): void {
 	}
 
 	function start(ctx: ExtensionContext): void {
-		if (!stt.model && !hearsAudio(ctx.model)) return ctx.ui.notify(NO_STT, "error");
+		if (!stt.model && !canHear(ctx.model)) return ctx.ui.notify(NO_STT, "error");
 		const recording = startRecording((error) => {
 			if (state?.kind !== "recording" || state.recording !== recording) return;
 			clearInterval(state.timer);
@@ -162,7 +164,7 @@ export default function dictate(pi: ExtensionAPI): void {
 		const { recording, timer } = state;
 		clearInterval(timer);
 		const abort = new AbortController();
-		const mine: State = { kind: "transcribing", abort, send, direct: send && hearsAudio(ctx.model) };
+		const mine: State = { kind: "transcribing", abort, send, direct: send && canHear(ctx.model) };
 		state = mine;
 		render(ctx);
 		try {
@@ -266,7 +268,7 @@ export default function dictate(pi: ExtensionAPI): void {
 
 	// The audio itself, for a native Gemini request. Other providers never see the clips.
 	pi.on("before_provider_request", (event, ctx) => {
-		if (clips.size === 0 || !hearsAudio(ctx.model)) return undefined;
+		if (clips.size === 0 || !canHear(ctx.model)) return undefined;
 		const contents = (event.payload as { contents?: unknown })?.contents;
 		if (!Array.isArray(contents)) return undefined;
 		return attachClips(contents, clips) > 0 ? event.payload : undefined;
@@ -274,7 +276,7 @@ export default function dictate(pi: ExtensionAPI): void {
 
 	// A placeholder whose audio cannot be attached would read as an empty message.
 	pi.on("context", (event, ctx) => {
-		const hears = hearsAudio(ctx.model);
+		const hears = canHear(ctx.model);
 		const mark = (text: string) =>
 			text.replace(VOICE_TAG, (tag, id: string) =>
 				hears && clips.has(id) ? tag : `${tag.slice(0, -1)}, audio no longer available]`,
