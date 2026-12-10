@@ -8,6 +8,7 @@
  *                         itself, any other model the transcript
  *   enter (transcribing)  send editor text + transcript as soon as it arrives
  *   esc                   cancel
+ *   /dictate <file>       transcribe an audio or video file into the editor (pieces of 5 min)
  *
  * Audio to the conversation model: pi-ai has no audio content, so a placeholder user message is
  * sent and before_provider_request attaches the clip as inlineData. Clips live in memory only;
@@ -21,9 +22,21 @@
  */
 
 import { randomUUID } from "node:crypto";
+import { readdir, stat } from "node:fs/promises";
+import { homedir } from "node:os";
+import { basename, resolve } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { isKeyRelease, type KeyId, matchesKey } from "@earendil-works/pi-tui";
-import { type Capture, RECORD_RATE, rmsLevel, type Sink, startCapture, wav } from "../src/audio.ts";
+import { type AutocompleteItem, isKeyRelease, type KeyId, matchesKey } from "@earendil-works/pi-tui";
+import {
+	type Capture,
+	decodeFile,
+	RECORD_RATE,
+	rmsLevel,
+	type Sink,
+	splitPcm,
+	startCapture,
+	wav,
+} from "../src/audio.ts";
 import { RelayDown, REMOTE, recordRelay, TOKEN } from "../src/relay-client.ts";
 import { attachClips, audioProviders, hearsAudio, VOICE_TAG } from "../src/clips.ts";
 import { NO_STT, shortName, sttConfig, transcribe } from "../src/stt.ts";
@@ -89,6 +102,37 @@ function startRecording(onDied: (error: Error) => void): Recording {
 	return recording;
 }
 
+// ── Files ───────────────────────────────────────────────────────────────────
+
+const MEDIA = /\.(wav|mp3|m4a|aac|ogg|oga|opus|flac|wma|amr|webm|weba|mp4|mkv|mov|avi|3gp)$/i;
+
+/** The argument as a path: surrounding quotes dropped (a path dropped into the terminal), `~` expanded. */
+export function filePath(arg: string, cwd: string): string {
+	let path = arg.trim().replace(/^(["'])(.*)\1$/, "$2");
+	if (path === "~" || /^~[/\\]/.test(path)) path = homedir() + path.slice(1);
+	return resolve(cwd, path);
+}
+
+/** Directories and audio or video files under what has been typed. */
+async function mediaCompletions(prefix: string): Promise<AutocompleteItem[] | null> {
+	const dir = prefix.slice(0, Math.max(prefix.lastIndexOf("/"), prefix.lastIndexOf("\\")) + 1);
+	const base = prefix.slice(dir.length).toLowerCase();
+	try {
+		const entries = await readdir(filePath(dir || ".", process.cwd()), { withFileTypes: true });
+		const items = entries
+			.filter((e) => e.name.toLowerCase().startsWith(base) && (base.startsWith(".") || !e.name.startsWith(".")))
+			.filter((e) => e.isDirectory() || MEDIA.test(e.name))
+			.slice(0, 100)
+			.map((e) => {
+				const name = e.isDirectory() ? `${e.name}/` : e.name;
+				return { value: dir + name, label: name };
+			});
+		return items.length > 0 ? items : null;
+	} catch {
+		return null;
+	}
+}
+
 // ── Extension ───────────────────────────────────────────────────────────────
 
 // alt+m: free in pi and in common terminals, one hand.
@@ -100,12 +144,13 @@ const MIN_BYTES = 44 + RECORD_RATE * 2 * 0.3;
 
 type State =
 	| { kind: "recording"; recording: Recording; timer: ReturnType<typeof setInterval> }
-	| { kind: "transcribing"; abort: AbortController; send: boolean; direct: boolean };
+	| { kind: "transcribing"; abort: AbortController; send: boolean; direct: boolean; file?: string };
 
 export default function dictate(pi: ExtensionAPI): void {
-	if (REMOTE && !TOKEN) return;
-
 	const stt = sttConfig();
+	// In an SSH session the microphone is the relay's, and needs its token; files still work.
+	const mic = !REMOTE || Boolean(TOKEN);
+	if (!mic && !stt.model) return;
 	const allowedAudio = audioProviders();
 	const canHear = (model: ExtensionContext["model"]) => hearsAudio(model, allowedAudio);
 	let state: State | undefined;
@@ -136,13 +181,20 @@ export default function dictate(pi: ExtensionAPI): void {
 			ctx.ui.setWidget(WIDGET, ["… sending audio"]);
 		} else {
 			ctx.ui.setWidget(WIDGET, [
-				`… transcribing (${shortName(stt.model ?? "?")})${state.send ? ", then send" : ""}` +
+				`… transcribing ${state.file ? `${state.file} ` : ""}(${shortName(stt.model ?? "?")})` +
+					`${state.send ? ", then send" : ""}` +
 					`   ${state.send ? "" : "enter send · "}esc cancel`,
 			]);
 		}
 	}
 
 	function start(ctx: ExtensionContext): void {
+		if (!mic)
+			return ctx.ui.notify(
+				"No microphone in this SSH session: set PI_VOICE_TOKEN to record through the relay. " +
+					"/dictate <file> transcribes a file.",
+				"error",
+			);
 		if (!stt.model && !canHear(ctx.model)) return ctx.ui.notify(NO_STT, "error");
 		const recording = startRecording((error) => {
 			if (state?.kind !== "recording" || state.recording !== recording) return;
@@ -191,13 +243,7 @@ export default function dictate(pi: ExtensionAPI): void {
 				ctx.ui.notify("No speech found.", "warning");
 				return;
 			}
-			const typed = ctx.ui.getEditorText();
-			if (mine.send) {
-				ctx.ui.setEditorText("");
-				sendText(ctx, typed.trim() ? `${typed.trimEnd()} ${result.text}` : result.text);
-			} else {
-				ctx.ui.pasteToEditor(typed && !/\s$/.test(typed) ? ` ${result.text}` : result.text);
-			}
+			deliver(ctx, result.text, mine.send);
 		} catch (error) {
 			if (!abort.signal.aborted) ctx.ui.notify(`Dictation failed: ${(error as Error).message}`, "error");
 		} finally {
@@ -206,6 +252,61 @@ export default function dictate(pi: ExtensionAPI): void {
 				render(ctx);
 			}
 		}
+	}
+
+	/** Into the editor after what is typed there, or sent with it. */
+	function deliver(ctx: ExtensionContext, text: string, send: boolean): void {
+		const typed = ctx.ui.getEditorText();
+		if (send) {
+			ctx.ui.setEditorText("");
+			sendText(ctx, typed.trim() ? `${typed.trimEnd()} ${text}` : text);
+		} else {
+			ctx.ui.pasteToEditor(typed && !/\s$/.test(typed) ? ` ${text}` : text);
+		}
+	}
+
+	/** Transcribes a file in pieces no longer than a recording; a failure keeps the pieces before it. */
+	async function transcribeFile(ctx: ExtensionContext, arg: string): Promise<void> {
+		if (state) return ctx.ui.notify("Dictation is busy; esc cancels it.", "warning");
+		if (!stt.model) return ctx.ui.notify(NO_STT, "error");
+		const path = filePath(arg, ctx.cwd);
+		const name = basename(path);
+		const abort = new AbortController();
+		const mine: State = { kind: "transcribing", abort, send: false, direct: false, file: name };
+		state = mine;
+		render(ctx);
+		const texts: string[] = [];
+		let failed = false;
+		try {
+			const info = await stat(path).catch(() => undefined);
+			if (!info?.isFile()) throw new Error(info ? `${path} is not a file` : `${path} not found`);
+			const pcm = await decodeFile(path, abort.signal);
+			if (abort.signal.aborted) return;
+			if (pcm.length < MIN_BYTES - 44) return ctx.ui.notify(`${name}: no audio to transcribe.`, "warning");
+			const pieces = splitPcm(pcm, MAX_MS / 1000);
+			for (const [i, piece] of pieces.entries()) {
+				if (pieces.length > 1) {
+					mine.file = `${name} ${i + 1}/${pieces.length}`;
+					render(ctx);
+				}
+				const result = await transcribe(stt, wav(piece), abort.signal, ctx.modelRegistry);
+				if (abort.signal.aborted) return;
+				if (result.note) ctx.ui.notify(`${result.note}; used ${shortName(result.model)}`, "warning");
+				if (result.text) texts.push(result.text);
+			}
+		} catch (error) {
+			if (abort.signal.aborted) return;
+			failed = true;
+			const kept = texts.length > 0 ? "; the transcript before it is in the editor" : "";
+			ctx.ui.notify(`Transcribing ${mine.file} failed: ${(error as Error).message}${kept}`, "error");
+		} finally {
+			if (state === mine) {
+				state = undefined;
+				render(ctx);
+			}
+		}
+		if (texts.length > 0) deliver(ctx, texts.join("\n\n"), mine.send && !failed);
+		else if (!failed) ctx.ui.notify(`${name}: no speech found.`, "warning");
 	}
 
 	function cancel(ctx: ExtensionContext): void {
@@ -262,8 +363,16 @@ export default function dictate(pi: ExtensionAPI): void {
 		handler: async (ctx) => toggle(ctx),
 	});
 	pi.registerCommand("dictate", {
-		description: `Start voice dictation (${SHORTCUT}); ${SHORTCUT} stops into the editor, enter stops and sends, esc cancels`,
-		handler: async (_args, ctx) => toggle(ctx),
+		description:
+			`Start voice dictation (${SHORTCUT}); ${SHORTCUT} stops into the editor, enter stops and sends, esc cancels. ` +
+			"With a file: transcribe it into the editor",
+		getArgumentCompletions: mediaCompletions,
+		handler: async (args, ctx) => {
+			if (!ctx.hasUI) return;
+			// Not awaited: the command returns, and enter and esc act on the transcription.
+			if (args.trim()) void transcribeFile(ctx, args);
+			else toggle(ctx);
+		},
 	});
 
 	// The audio itself, for a native Gemini request. Other providers never see the clips.

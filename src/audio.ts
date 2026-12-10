@@ -1,5 +1,5 @@
 /**
- * Microphone capture and playback with ffmpeg and ffplay, shared by dictate, speak and the relay.
+ * Microphone capture, playback and decoding files with ffmpeg and ffplay, shared by dictate, speak and the relay.
  * Node built-ins only, so the relay runs this file as is (Node >= 22.18 strips the types).
  */
 
@@ -152,6 +152,58 @@ export function rmsLevel(pcm: Buffer, offset = 0): number {
 	let n = 0;
 	for (let i = offset; i + 1 < pcm.length; i += 2, n++) sum += (pcm.readInt16LE(i) / 32768) ** 2;
 	return n && sum ? Math.max(-100, 10 * Math.log10(sum / n)) : -100;
+}
+
+/** Decodes any file ffmpeg reads (audio, or the audio track of a video) into 16 kHz mono PCM. */
+export function decodeFile(path: string, signal?: AbortSignal): Promise<Buffer> {
+	return new Promise((resolve, reject) => {
+		const ffmpeg = spawn(
+			"ffmpeg",
+			["-hide_banner", "-loglevel", "error", "-nostdin", "-i", path, "-vn", "-ac", "1", "-ar", String(RECORD_RATE),
+				"-f", "s16le", "-"],
+			{ stdio: ["ignore", "pipe", "pipe"], windowsHide: true, signal },
+		);
+		const chunks: Buffer[] = [];
+		let stderr = "";
+		ffmpeg.stdout.on("data", (pcm: Buffer) => chunks.push(pcm));
+		ffmpeg.stderr.on("data", (d) => (stderr = (stderr + d).slice(-4096)));
+		ffmpeg.once("error", (e: NodeJS.ErrnoException) => reject(e.code === "ENOENT" ? FFMPEG_MISSING(e) : e));
+		ffmpeg.once("close", (code) =>
+			code === 0
+				? resolve(Buffer.concat(chunks))
+				: reject(new Error(stderr.trim().split("\n").at(-1) || `ffmpeg exited ${code}`)),
+		);
+	});
+}
+
+/**
+ * Splits 16-bit PCM into pieces of at most `maxSecs`. Each cut falls in the quietest 100 ms of
+ * the last `searchSecs` before the limit, so that it rarely splits a word.
+ */
+export function splitPcm(pcm: Buffer, maxSecs: number, searchSecs = 30, rate = RECORD_RATE): Buffer[] {
+	const perSec = rate * 2;
+	const max = Math.floor(maxSecs * perSec) & ~1;
+	const frame = Math.floor(perSec / 10) & ~1;
+	const pieces: Buffer[] = [];
+	let start = 0;
+	while (pcm.length - start > max) {
+		const limit = start + max;
+		const earliest = Math.max(start + frame, limit - searchSecs * perSec);
+		let cut = limit;
+		let quietest = Infinity;
+		// From the limit backwards: on a tie the later cut wins, giving longer pieces.
+		for (let end = limit; end - frame >= earliest; end -= frame) {
+			const level = rmsLevel(pcm.subarray(end - frame, end));
+			if (level < quietest) {
+				quietest = level;
+				cut = end - (frame / 2 & ~1);
+			}
+		}
+		pieces.push(pcm.subarray(start, cut));
+		start = cut;
+	}
+	pieces.push(pcm.subarray(start));
+	return pieces;
 }
 
 /** A WAV file around 16-bit mono PCM. */
