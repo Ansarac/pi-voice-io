@@ -4,6 +4,7 @@ Voice for the [pi](https://pi.dev) coding agent:
 
 - **dictate**: press `alt+m`, speak, and the transcript lands in the editor. `enter` sends it
   at once. A native Gemini conversation model can get the audio itself instead of a transcript.
+  `/dictate <file>` transcribes an audio or video file the same way.
 - **speak**: `/speak` turns speech on, and the agent then says the gist of each reply aloud.
   Code, paths and details stay in the text.
 - **relay**: when pi runs on another machine over SSH, it uses the microphone and speakers of
@@ -109,6 +110,7 @@ TTS and STT requests go through `fetch`, so they use a proxy when Node does
 | `enter` while recording | stop and send. A native Gemini model gets the audio itself |
 | `enter` while transcribing | send as soon as the transcript arrives |
 | `esc` | cancel |
+| `/dictate <file>` | transcribe an audio or video file (any format ffmpeg reads) into the editor. Tab completes the path; relative to pi's directory. Long files go in pieces of at most 5 min, cut in a pause; `enter` sends the transcript when it arrives, `esc` cancels. Needs `PI_STT_MODEL` or `PI_STT_URL` |
 | `/speak` | turn speech on for this session, or off again |
 | `/speak on`, `/speak off` | the same, explicitly |
 | `/speak [--voice NAME] [--instructions STYLE] <text>` | say a line yourself, to try a voice |
