@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-- Dictation now reports a Gemini `SAFETY` finish as a block and tries the configured
+- Dictation reports Gemini blocks and incomplete responses and tries the configured
   fallback, instead of treating the response as silence or returning partial text.
 
 - `/dictate <file>` transcribes an audio or video file into the editor, with path

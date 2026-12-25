@@ -106,6 +106,26 @@ test("Gemini prompt and candidate blocks are errors, not silence or partial tran
 	}
 });
 
+test("Gemini policy blocks and abnormal finishes never return partial text", async () => {
+	const server = await fakeServer((req, res) => {
+		const finishReason = req.url?.split("/").at(-1)?.split(":")[0];
+		res.end(JSON.stringify({ candidates: [{ finishReason, content: { parts: [{ text: "partial" }] } }] }));
+	});
+	try {
+		const registry = geminiRegistry(server.url, {});
+		for (const reason of ["PROHIBITED_CONTENT", "BLOCKLIST", "SPII", "RECITATION"]) {
+			await assert.rejects(transcribe({ model: `gw/${reason}` }, audio, signal(), registry), {
+				message: `blocked (${reason})`,
+			});
+		}
+		await assert.rejects(transcribe({ model: "gw/MAX_TOKENS" }, audio, signal(), registry), {
+			message: "incomplete transcription (MAX_TOKENS)",
+		});
+	} finally {
+		await server.close();
+	}
+});
+
 test("a blocked candidate triggers the configured fallback once, but a silent STOP does not", async () => {
 	const server = await fakeServer((req, res) => {
 		const finishReason = req.url?.includes("/blocked") ? "SAFETY" : "STOP";

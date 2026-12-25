@@ -147,8 +147,16 @@ export async function geminiTranscribe(
 	const candidate = data.candidates?.[0];
 	// Gemini reports input blocks on the prompt and output blocks on the candidate.
 	const thinkingTokens = data.usageMetadata?.thoughtsTokenCount;
-	const block = data.promptFeedback?.blockReason || (candidate?.finishReason === "SAFETY" ? "SAFETY" : undefined);
+	const block = data.promptFeedback?.blockReason;
 	if (block) return { text: "", block, thinkingTokens };
+	const reason = candidate?.finishReason;
+	if (reason && reason !== "STOP") {
+		if (["SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII", "RECITATION"].includes(reason)) {
+			return { text: "", block: reason, thinkingTokens };
+		}
+		// Truncation and other abnormal finishes are failures, not policy blocks or silence.
+		throw new Error(`incomplete transcription (${reason})`);
+	}
 	const parts: { text?: string; thought?: boolean }[] = candidate?.content?.parts ?? [];
 	const text = parts
 		.filter((p) => typeof p.text === "string" && !p.thought)

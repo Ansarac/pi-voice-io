@@ -43,6 +43,12 @@ async function main() {
 		throw new Error("Usage: node scripts/compare-stt.ts --send provider/modelA provider/modelB clip.wav [...]\n" +
 			"Sends each clip 10 times to EACH model. Put its reference transcript in clip.wav.txt.");
 	}
+	// Check every reference before spending any requests on the first clip.
+	const clips = await Promise.all(paths.map(async (path) => {
+		const expected = (await readFile(`${path}.txt`, "utf8")).trim();
+		if (!expected) throw new Error(`Empty reference: ${path}.txt`);
+		return { path, expected };
+	}));
 	const { ModelRegistry, ModelRuntime } = await import("@earendil-works/pi-coding-agent");
 	const runtime = await ModelRuntime.create({ allowModelNetwork: false });
 	try {
@@ -53,9 +59,7 @@ async function main() {
 				throw new Error(`Not a configured native Gemini model: ${ref}`);
 			}
 		}
-		for (const path of paths) {
-			const expected = (await readFile(`${path}.txt`, "utf8")).trim();
-			if (!expected) throw new Error(`Empty reference: ${path}.txt`);
+		for (const { path, expected } of clips) {
 			const audio = wav(await decodeFile(path));
 			const results = await compareClip(registry, [a, b], audio, expected, 10);
 			console.log(JSON.stringify({ clip: basename(path), results }));
