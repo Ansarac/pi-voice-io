@@ -101,13 +101,14 @@ async function openaiTranscribe(config: SttConfig, model: string, audio: Buffer,
 	return (data.text ?? "").trim();
 }
 
-async function geminiTranscribe(
+/** One native request, without fallback, so a comparison can count blocks and billed thinking. */
+export async function geminiTranscribe(
 	config: SttConfig,
 	ref: string,
 	audio: Buffer,
 	signal: AbortSignal,
 	registry: Registry,
-): Promise<string> {
+): Promise<{ text: string; block?: string; thinkingTokens?: number }> {
 	const slash = ref.indexOf("/");
 	if (slash < 1) throw new Error(`${ref}: name a pi model as provider/model-id`);
 	const model = registry.find(ref.slice(0, slash), ref.slice(slash + 1));
@@ -145,21 +146,23 @@ async function geminiTranscribe(
 	const data = await response.json();
 	const candidate = data.candidates?.[0];
 	// Gemini reports input blocks on the prompt and output blocks on the candidate.
-	const block = data.promptFeedback?.blockReason;
-	if (block) throw new Error(`blocked (${block})`);
-	if (candidate?.finishReason === "SAFETY") throw new Error("blocked (SAFETY)");
+	const thinkingTokens = data.usageMetadata?.thoughtsTokenCount;
+	const block = data.promptFeedback?.blockReason || (candidate?.finishReason === "SAFETY" ? "SAFETY" : undefined);
+	if (block) return { text: "", block, thinkingTokens };
 	const parts: { text?: string; thought?: boolean }[] = candidate?.content?.parts ?? [];
-	return parts
+	const text = parts
 		.filter((p) => typeof p.text === "string" && !p.thought)
 		.map((p) => p.text)
 		.join("")
 		.trim();
+	return { text, thinkingTokens };
 }
 
-function transcribeWith(config: SttConfig, model: string, audio: Buffer, signal: AbortSignal, registry: Registry) {
-	return config.url
-		? openaiTranscribe(config, model, audio, signal)
-		: geminiTranscribe(config, model, audio, signal, registry);
+async function transcribeWith(config: SttConfig, model: string, audio: Buffer, signal: AbortSignal, registry: Registry) {
+	if (config.url) return openaiTranscribe(config, model, audio, signal);
+	const result = await geminiTranscribe(config, model, audio, signal, registry);
+	if (result.block) throw new Error(`blocked (${result.block})`);
+	return result.text;
 }
 
 /** The model, then the fallback once on an error. An empty transcript is not an error. */

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { compareClip } from "../scripts/compare-stt.ts";
 import { type Registry, sttConfig, transcribe } from "../src/stt.ts";
 import { fakeServer } from "./helpers.ts";
 
@@ -118,6 +119,30 @@ test("a blocked candidate triggers the configured fallback once, but a silent ST
 		const silent = await transcribe({ model: "gw/quiet", fallback }, audio, signal(), registry);
 		assert.deepEqual(silent, { model: "gw/quiet", text: "" });
 		assert.equal(server.received.length, 3);
+	} finally {
+		await server.close();
+	}
+});
+
+test("the comparison interleaves the same clip, counts blocks and exact text, and preserves missing usage", async () => {
+	const server = await fakeServer((req, res) => {
+		if (req.url?.includes("/a:")) res.end(JSON.stringify({ candidates: [{ finishReason: "SAFETY" }] }));
+		else res.end(JSON.stringify({
+			candidates: [{ content: { parts: [{ text: "请打开 main.c" }] } }],
+			usageMetadata: { thoughtsTokenCount: 0 },
+		}));
+	});
+	try {
+		const rows = await compareClip(geminiRegistry(server.url, {}), ["gw/a", "gw/b"], audio, "请打开 main.c", 2);
+		assert.deepEqual(rows.map((r) => [r.blocks, r.exact, r.thinkingTokens]), [[2, 0, [null, null]], [0, 2, [0, 0]]]);
+		assert.deepEqual(server.received.map((r) => r.url), ["a", "b", "a", "b"].map((m) => `/models/${m}:generateContent`));
+		for (const req of server.received) {
+			const body = JSON.parse(req.body.toString());
+			assert.equal(body.generationConfig.thinkingConfig.thinkingLevel, "low");
+			assert.equal(body.contents[0].parts[1].inlineData.data, audio.toString("base64"));
+		}
+		assert.ok(rows.every((r) => r.latencyMs.length === 2));
+		assert.doesNotMatch(JSON.stringify(rows), /main\.c/);
 	} finally {
 		await server.close();
 	}
