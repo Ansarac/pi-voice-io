@@ -88,6 +88,41 @@ test("Gemini backend sends the key as x-goog-api-key without an Authorization he
 	}
 });
 
+test("Gemini prompt and candidate blocks are errors, not silence or partial transcripts", async () => {
+	const server = await fakeServer((req, res) => {
+		const payload = req.url?.includes("/prompt")
+			? { promptFeedback: { blockReason: "SAFETY" } }
+			: { candidates: [{ finishReason: "SAFETY", content: { parts: [{ text: "partial" }] } }] };
+		res.end(JSON.stringify(payload));
+	});
+	try {
+		const registry = geminiRegistry(server.url, {});
+		for (const model of ["gw/prompt", "gw/candidate"]) {
+			await assert.rejects(transcribe({ model }, audio, signal(), registry), /blocked \(SAFETY\)/);
+		}
+	} finally {
+		await server.close();
+	}
+});
+
+test("a blocked candidate triggers the configured fallback once, but a silent STOP does not", async () => {
+	const server = await fakeServer((req, res) => {
+		const finishReason = req.url?.includes("/blocked") ? "SAFETY" : "STOP";
+		res.end(JSON.stringify({ candidates: [{ finishReason }] }));
+	});
+	try {
+		const registry = geminiRegistry(server.url, {});
+		const fallback = "gw/backup";
+		const result = await transcribe({ model: "gw/blocked", fallback }, audio, signal(), registry);
+		assert.deepEqual(result, { model: fallback, text: "", note: "blocked failed: blocked (SAFETY)" });
+		const silent = await transcribe({ model: "gw/quiet", fallback }, audio, signal(), registry);
+		assert.deepEqual(silent, { model: "gw/quiet", text: "" });
+		assert.equal(server.received.length, 3);
+	} finally {
+		await server.close();
+	}
+});
+
 test("the fallback runs once when the model fails, and both failures are reported", async () => {
 	const server = await fakeServer((req, res) => {
 		if (req.url?.includes("/bad")) res.writeHead(500).end(JSON.stringify({ error: { message: "overloaded" } }));

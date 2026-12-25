@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- Dictation now reports a Gemini `SAFETY` finish as a block and tries the configured
+  fallback, instead of treating the response as silence or returning partial text.
+
 - `/dictate <file>` transcribes an audio or video file into the editor, with path
   completion. Long files go in pieces of at most 5 minutes, each cut in a pause. It also
   works in an SSH session without the relay, where recording does not.

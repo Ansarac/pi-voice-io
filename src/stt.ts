@@ -143,9 +143,12 @@ async function geminiTranscribe(
 		signal,
 	);
 	const data = await response.json();
+	const candidate = data.candidates?.[0];
+	// Gemini reports input blocks on the prompt and output blocks on the candidate.
 	const block = data.promptFeedback?.blockReason;
 	if (block) throw new Error(`blocked (${block})`);
-	const parts: { text?: string; thought?: boolean }[] = data.candidates?.[0]?.content?.parts ?? [];
+	if (candidate?.finishReason === "SAFETY") throw new Error("blocked (SAFETY)");
+	const parts: { text?: string; thought?: boolean }[] = candidate?.content?.parts ?? [];
 	return parts
 		.filter((p) => typeof p.text === "string" && !p.thought)
 		.map((p) => p.text)
