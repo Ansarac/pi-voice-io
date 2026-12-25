@@ -204,6 +204,21 @@ npm run check   # tsc
 npm test        # node --test; no microphone, speakers or network needed
 ```
 
+### Compare two Gemini transcription models
+
+For each short speech clip, put the exact expected transcript in a UTF-8 file next to it
+(e.g. `zh.wav.txt`). Keep both outside the repository. The following command **uploads each
+clip ten times to each named provider/model** and may incur charges. Use only recordings you
+have permission to send.
+
+```bash
+node scripts/compare-stt.ts --send provider/modelA provider/modelB /path/to/zh.wav /path/to/en.wav
+```
+
+It uses dictate's Gemini request with `thinkingLevel: low` and no fallback. Each JSON line
+reports blocks, exact matches, request times in ms and thinking tokens (`null` when not
+reported), without printing the transcripts. It does not change the configured model.
+
 ## License
 
 MIT

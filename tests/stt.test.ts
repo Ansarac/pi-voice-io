@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { compareClip } from "../scripts/compare-stt.ts";
 import { type Registry, sttConfig, transcribe } from "../src/stt.ts";
 import { fakeServer } from "./helpers.ts";
 
@@ -83,6 +84,85 @@ test("Gemini backend sends the key as x-goog-api-key without an Authorization he
 		const registry = geminiRegistry(server.url, { apiKey: "k" });
 		await transcribe(sttConfig({ PI_STT_MODEL: "gw/g" }), audio, signal(), registry);
 		assert.equal(server.received[0].headers["x-goog-api-key"], "k");
+	} finally {
+		await server.close();
+	}
+});
+
+test("Gemini prompt and candidate blocks are errors, not silence or partial transcripts", async () => {
+	const server = await fakeServer((req, res) => {
+		const payload = req.url?.includes("/prompt")
+			? { promptFeedback: { blockReason: "SAFETY" } }
+			: { candidates: [{ finishReason: "SAFETY", content: { parts: [{ text: "partial" }] } }] };
+		res.end(JSON.stringify(payload));
+	});
+	try {
+		const registry = geminiRegistry(server.url, {});
+		for (const model of ["gw/prompt", "gw/candidate"]) {
+			await assert.rejects(transcribe({ model }, audio, signal(), registry), /blocked \(SAFETY\)/);
+		}
+	} finally {
+		await server.close();
+	}
+});
+
+test("Gemini policy blocks and abnormal finishes never return partial text", async () => {
+	const server = await fakeServer((req, res) => {
+		const finishReason = req.url?.split("/").at(-1)?.split(":")[0];
+		res.end(JSON.stringify({ candidates: [{ finishReason, content: { parts: [{ text: "partial" }] } }] }));
+	});
+	try {
+		const registry = geminiRegistry(server.url, {});
+		for (const reason of ["PROHIBITED_CONTENT", "BLOCKLIST", "SPII", "RECITATION"]) {
+			await assert.rejects(transcribe({ model: `gw/${reason}` }, audio, signal(), registry), {
+				message: `blocked (${reason})`,
+			});
+		}
+		await assert.rejects(transcribe({ model: "gw/MAX_TOKENS" }, audio, signal(), registry), {
+			message: "incomplete transcription (MAX_TOKENS)",
+		});
+	} finally {
+		await server.close();
+	}
+});
+
+test("a blocked candidate triggers the configured fallback once, but a silent STOP does not", async () => {
+	const server = await fakeServer((req, res) => {
+		const finishReason = req.url?.includes("/blocked") ? "SAFETY" : "STOP";
+		res.end(JSON.stringify({ candidates: [{ finishReason }] }));
+	});
+	try {
+		const registry = geminiRegistry(server.url, {});
+		const fallback = "gw/backup";
+		const result = await transcribe({ model: "gw/blocked", fallback }, audio, signal(), registry);
+		assert.deepEqual(result, { model: fallback, text: "", note: "blocked failed: blocked (SAFETY)" });
+		const silent = await transcribe({ model: "gw/quiet", fallback }, audio, signal(), registry);
+		assert.deepEqual(silent, { model: "gw/quiet", text: "" });
+		assert.equal(server.received.length, 3);
+	} finally {
+		await server.close();
+	}
+});
+
+test("the comparison interleaves the same clip, counts blocks and exact text, and preserves missing usage", async () => {
+	const server = await fakeServer((req, res) => {
+		if (req.url?.includes("/a:")) res.end(JSON.stringify({ candidates: [{ finishReason: "SAFETY" }] }));
+		else res.end(JSON.stringify({
+			candidates: [{ content: { parts: [{ text: "请打开 main.c" }] } }],
+			usageMetadata: { thoughtsTokenCount: 0 },
+		}));
+	});
+	try {
+		const rows = await compareClip(geminiRegistry(server.url, {}), ["gw/a", "gw/b"], audio, "请打开 main.c", 2);
+		assert.deepEqual(rows.map((r) => [r.blocks, r.exact, r.thinkingTokens]), [[2, 0, [null, null]], [0, 2, [0, 0]]]);
+		assert.deepEqual(server.received.map((r) => r.url), ["a", "b", "a", "b"].map((m) => `/models/${m}:generateContent`));
+		for (const req of server.received) {
+			const body = JSON.parse(req.body.toString());
+			assert.equal(body.generationConfig.thinkingConfig.thinkingLevel, "low");
+			assert.equal(body.contents[0].parts[1].inlineData.data, audio.toString("base64"));
+		}
+		assert.ok(rows.every((r) => r.latencyMs.length === 2));
+		assert.doesNotMatch(JSON.stringify(rows), /main\.c/);
 	} finally {
 		await server.close();
 	}
